@@ -53,9 +53,9 @@ export function SearchPagesView({
           <div className="mt-5 space-y-4 flex-1">
             {pageClickStats.map((page) => (
               <div key={page.pageNumber} className="space-y-1.5">
-                <div className="flex items-baseline justify-between gap-4 text-sm">
+                <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4 text-sm">
                   <span className="font-medium text-slate-900">{page.label}</span>
-                  <span className="text-xs font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                  <span className="text-xs font-mono tabular-nums text-slate-600 sm:whitespace-nowrap">
                     {page.estimatedClickSharePct}% total ({page.organicSharePct}% organic · {page.sponsoredSharePct}% ads)
                   </span>
                 </div>
@@ -71,7 +71,7 @@ export function SearchPagesView({
                     title={`Sponsored Boost: ${page.sponsoredSharePct}%`}
                   />
                 </div>
-                <div className="text-xs text-slate-500 font-mono tabular-nums flex items-center gap-3">
+                <div className="text-xs text-slate-500 font-mono tabular-nums flex flex-wrap items-center gap-x-2.5 gap-y-1">
                   <span>Avg Discount: -{page.avgDiscountPct}%</span>
                   <span aria-hidden="true">·</span>
                   <span>Avg Reviews: {page.avgReviews.toLocaleString()}</span>
@@ -112,9 +112,9 @@ export function SearchPagesView({
                 const widthPct = Math.max(8, Math.round((cat.searchVolume / maxSearchCat) * 100));
                 return (
                   <div key={cat.category} className="space-y-1.5">
-                    <div className="flex items-baseline justify-between text-sm">
+                    <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4 text-sm">
                       <span className="font-medium text-slate-900">{cat.category}</span>
-                      <span className="text-xs font-mono tabular-nums text-slate-600">
+                      <span className="text-xs font-mono tabular-nums text-slate-600 sm:whitespace-nowrap">
                         {formatCompactNumber(cat.searchVolume)} / mo · Avg {formatNaira(cat.avgPriceNgn)}
                       </span>
                     </div>

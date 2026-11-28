@@ -21,7 +21,7 @@ npm test && npm run lint && npm run build
 
 ## Production Deployment
 
-This app runs an Express + Node backend (`server.ts`) that serves the built Vite frontend from `dist/`, runs a rotating 15-minute live feed scheduler across 24 Jumia Nigeria categories, and persists a local cache in `.cache/live-catalog.json`.
+This app runs an Express + Node backend (`server.ts`) that serves the built Vite frontend from `dist/`, runs a rotating 5-minute live feed scheduler across 24 Jumia Nigeria categories, and persists a local cache in `.cache/live-catalog.json`.
 
 - **Build command**: `npm run build`
 - **Start command**: `npm start` (runs `node server.ts`, respects `PORT` env var or defaults to `3000`)

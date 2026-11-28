@@ -3,7 +3,7 @@ import type { JumiaProduct, SearchDemandTerm } from '../types/market';
 
 export const MIN_AUTO_SYNC_MINUTES = 5;
 export const MAX_AUTO_SYNC_MINUTES = 120;
-export const DEFAULT_AUTO_SYNC_MINUTES = 15;
+export const DEFAULT_AUTO_SYNC_MINUTES = 5;
 
 export function clampSyncIntervalMinutes(raw: unknown): number {
   const num = Number(raw);

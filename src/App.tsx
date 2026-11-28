@@ -11,6 +11,7 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
+import { BackendTrafficView } from './components/BackendTrafficView';
 import { LiveScraperView } from './components/LiveScraperView';
 import { OpportunityAnalyzerView } from './components/OpportunityAnalyzerView';
 import { OverviewView } from './components/OverviewView';
@@ -36,7 +37,17 @@ const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof BarChart3 }>
   { id: 'scraper', label: 'Live Jumia Scraper', icon: Globe },
 ];
 
+function isDevTrafficLocation(): boolean {
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  return (
+    pathname === '/dev' ||
+    pathname === '/dev/traffic' ||
+    new URLSearchParams(window.location.search).get('dev') === 'traffic'
+  );
+}
+
 export default function App() {
+  const [isDevConsole, setIsDevConsole] = useState<boolean>(() => isDevTrafficLocation());
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [dataset, setDataset] = useState<MarketDatasetResponse | null>(null);
@@ -63,8 +74,30 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const onPopState = () => {
+      setIsDevConsole(isDevTrafficLocation());
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        if (!isDevTrafficLocation()) {
+          window.history.pushState({}, '', '/dev/traffic');
+          setIsDevConsole(true);
+        }
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isDevConsole) return;
     fetchMarketData();
-  }, [fetchMarketData]);
+  }, [fetchMarketData, isDevConsole]);
 
   useEffect(() => {
     if (dataset?.dataMode !== 'hydrating') return;
@@ -160,6 +193,16 @@ export default function App() {
     setQuickScrapeKeyword(keyword);
     setActiveTab('scraper');
     setMobileNavOpen(false);
+  }
+
+  function handleExitDevConsole() {
+    window.history.pushState({}, '', '/');
+    setIsDevConsole(false);
+    fetchMarketData();
+  }
+
+  if (isDevConsole) {
+    return <BackendTrafficView onBackToApp={handleExitDevConsole} />;
   }
 
   return (

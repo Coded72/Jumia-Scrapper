@@ -15,7 +15,7 @@ import {
 test('clampSyncIntervalMinutes enforces safe bounds [5, 120]', () => {
   assert.equal(clampSyncIntervalMinutes(1), 5);
   assert.equal(clampSyncIntervalMinutes(500), 120);
-  assert.equal(clampSyncIntervalMinutes('invalid'), 15);
+  assert.equal(clampSyncIntervalMinutes('invalid'), 5);
   assert.equal(clampSyncIntervalMinutes(20), 20);
 });
 

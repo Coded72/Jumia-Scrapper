@@ -103,9 +103,9 @@ export function OverviewView({
               const barPct = Math.max(6, Math.round((cat.totalEstimatedSales / maxCategorySales) * 100));
               return (
                 <div key={cat.category} className="space-y-1.5">
-                  <div className="flex items-baseline justify-between gap-4 text-sm">
-                    <div className="font-medium text-slate-900 truncate">{cat.category}</div>
-                    <div className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap shrink-0">
+                  <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4 text-sm">
+                    <div className="font-medium text-slate-900 sm:truncate">{cat.category}</div>
+                    <div className="text-xs text-slate-500 font-mono tabular-nums sm:whitespace-nowrap sm:shrink-0">
                       {cat.totalEstimatedSales.toLocaleString()} units · Avg -{cat.avgDiscountPct}% · {formatCompactNumber(cat.searchVolume)} searches
                     </div>
                   </div>

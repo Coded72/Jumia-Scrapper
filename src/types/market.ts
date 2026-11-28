@@ -113,3 +113,85 @@ export interface MarketDatasetResponse {
   liveCount?: number;
   feedStatus?: FeedSyncStatus;
 }
+
+export type TrafficCategory = 'page' | 'api' | 'export' | 'health';
+
+export type TrafficClientType = 'Desktop' | 'Mobile' | 'Bot / CLI' | 'Unknown';
+
+export interface TrafficEvent {
+  id: string;
+  timestamp: string;
+  method: string;
+  path: string;
+  category: TrafficCategory;
+  statusCode: number;
+  durationMs: number;
+  clientType: TrafficClientType;
+  referrer: string;
+  ipAddress: string;
+  visitorId: string;
+}
+
+export interface TrafficIpSummary {
+  ipAddress: string;
+  hits: number;
+  errorCount: number;
+  lastClientType: TrafficClientType;
+  lastSeenAt: string;
+}
+
+export interface TrafficDailySummary {
+  date: string;
+  requests: number;
+  pageViews: number;
+  apiCalls: number;
+  errors: number;
+  uniqueVisitors: number;
+}
+
+export interface TrafficEndpointSummary {
+  key: string;
+  method: string;
+  path: string;
+  category: TrafficCategory;
+  count: number;
+  errorCount: number;
+  avgDurationMs: number;
+  maxDurationMs: number;
+  lastSeenAt: string;
+}
+
+export interface TrafficBreakdownItem {
+  label: string;
+  count: number;
+  sharePct: number;
+}
+
+export interface TrafficReportSummary {
+  totalRequests: number;
+  totalErrors: number;
+  totalUniqueVisitors: number;
+  requests24h: number;
+  pageViews24h: number;
+  apiCalls24h: number;
+  uniqueVisitors24h: number;
+  errorCount24h: number;
+  errorRatePct: number;
+  avgLatencyMs: number;
+  p95LatencyMs: number;
+  startedAt: string;
+  lastRecordedAt: string | null;
+}
+
+export interface TrafficReportResponse {
+  ok: boolean;
+  recordingEnabled: boolean;
+  summary: TrafficReportSummary;
+  dailySeries: TrafficDailySummary[];
+  topEndpoints: TrafficEndpointSummary[];
+  topIps: TrafficIpSummary[];
+  statusBreakdown: TrafficBreakdownItem[];
+  clientBreakdown: TrafficBreakdownItem[];
+  recentEvents: TrafficEvent[];
+}
+

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -7,7 +8,7 @@ import {
   BENCHMARK_SEARCH_TERMS,
   JUMIA_CATEGORY_PRESETS,
 } from './src/data/benchmarkMarketData.ts';
-import type { FeedSyncStatus, JumiaProduct, ScrapeRunLog, SearchDemandTerm } from './src/types/market.ts';
+import type { FeedSyncStatus, JumiaProduct, ScrapeRunLog, SearchDemandTerm, TrafficCategory } from './src/types/market.ts';
 import { serializeProductsToCsv } from './src/utils/analytics.ts';
 import {
   estimateSalesAndDemand,
@@ -24,12 +25,35 @@ import {
   refreshSearchTermsFromProducts,
 } from './src/utils/liveFeedHelpers.ts';
 import { analyzeProductOpportunity } from './src/utils/opportunityAnalyzer.ts';
+import {
+  createDevSessionToken,
+  extractBearerToken,
+  hashDevPasscode,
+  MIN_DEV_PASSCODE_LENGTH,
+  verifyDeveloperPasscode,
+  verifyDevSessionToken,
+  type ClaimedDevCredential,
+} from './src/utils/devAuth.ts';
+import {
+  createEmptyTrafficStore,
+  hydrateTrafficStore,
+  normalizeClientIp,
+  recordTrafficEvent,
+  serializeTrafficCsv,
+  shouldRecordTrafficRequest,
+  summarizeTrafficReport,
+  type TrafficStoreState,
+} from './src/utils/trafficRecorder.ts';
 import { buildJumiaSearchUrl, buildPagedUrl, validateJumiaUrl } from './src/utils/urlValidator.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const CACHE_DIR = path.resolve(__dirname, '.cache');
 const CACHE_FILE = path.join(CACHE_DIR, 'live-catalog.json');
+const TRAFFIC_FILE = path.join(CACHE_DIR, 'traffic-log.json');
+const DEV_AUTH_FILE = path.join(CACHE_DIR, 'dev-auth.json');
+const TRAFFIC_HASH_SALT = process.env.TRAFFIC_HASH_SALT || crypto.randomBytes(32).toString('hex');
+const DEV_SESSION_SECRET = process.env.DEV_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 const BOT_USER_AGENT = 'VendorIntelBot/1.0 (+mailto:ayomidey0072@gmail.com)';
 const MAX_PAGES_PER_SCRAPE = 5;
@@ -44,6 +68,7 @@ interface MarketStore {
   dataMode: 'live' | 'hydrating' | 'fallback';
   autoSyncEnabled: boolean;
   intervalMinutes: number;
+  intervalUserConfigured: boolean;
   nextSyncAt: string | null;
   syncCycleIndex: number;
 }
@@ -57,6 +82,7 @@ const store: MarketStore = {
   dataMode: 'hydrating',
   autoSyncEnabled: true,
   intervalMinutes: DEFAULT_AUTO_SYNC_MINUTES,
+  intervalUserConfigured: false,
   nextSyncAt: null,
   syncCycleIndex: 0,
 };
@@ -74,6 +100,7 @@ function loadCachedCatalog(): boolean {
       syncCycleIndex?: number;
       autoSyncEnabled?: boolean;
       intervalMinutes?: number;
+      intervalUserConfigured?: boolean;
     };
     if (!Array.isArray(parsed.products) || parsed.products.length === 0) return false;
     const liveOnly = mergeAndPruneProducts([], parsed.products, { replaceBenchmarks: true });
@@ -92,8 +119,12 @@ function loadCachedCatalog(): boolean {
     if (typeof parsed.autoSyncEnabled === 'boolean') {
       store.autoSyncEnabled = parsed.autoSyncEnabled;
     }
-    if (parsed.intervalMinutes !== undefined) {
+    if (parsed.intervalUserConfigured === true && parsed.intervalMinutes !== undefined) {
       store.intervalMinutes = clampSyncIntervalMinutes(parsed.intervalMinutes);
+      store.intervalUserConfigured = true;
+    } else {
+      store.intervalMinutes = DEFAULT_AUTO_SYNC_MINUTES;
+      store.intervalUserConfigured = false;
     }
     store.dataMode = 'live';
     return true;
@@ -116,11 +147,118 @@ function persistCatalogSnapshot() {
       syncCycleIndex: store.syncCycleIndex,
       autoSyncEnabled: store.autoSyncEnabled,
       intervalMinutes: store.intervalMinutes,
+      intervalUserConfigured: store.intervalUserConfigured,
     };
     fs.writeFileSync(CACHE_FILE, JSON.stringify(payload), 'utf-8');
   } catch (err) {
     console.warn('Could not persist live catalog snapshot:', err);
   }
+}
+
+let trafficStore: TrafficStoreState = createEmptyTrafficStore();
+let trafficFlushTimer: NodeJS.Timeout | null = null;
+
+function loadTrafficStore() {
+  try {
+    if (!fs.existsSync(TRAFFIC_FILE)) return;
+    const raw = fs.readFileSync(TRAFFIC_FILE, 'utf-8');
+    trafficStore = hydrateTrafficStore(JSON.parse(raw));
+  } catch {
+    trafficStore = createEmptyTrafficStore();
+  }
+}
+
+function flushTrafficStoreNow() {
+  if (trafficFlushTimer) {
+    clearTimeout(trafficFlushTimer);
+    trafficFlushTimer = null;
+  }
+  try {
+    if (!fs.existsSync(CACHE_DIR)) {
+      fs.mkdirSync(CACHE_DIR, { recursive: true });
+    }
+    fs.writeFileSync(TRAFFIC_FILE, JSON.stringify(trafficStore), 'utf-8');
+  } catch (err) {
+    console.warn('Could not persist backend traffic log:', err);
+  }
+}
+
+function scheduleTrafficFlush() {
+  if (trafficFlushTimer) return;
+  trafficFlushTimer = setTimeout(() => {
+    trafficFlushTimer = null;
+    flushTrafficStoreNow();
+  }, 2000);
+  trafficFlushTimer.unref();
+}
+
+let claimedDevCredential: ClaimedDevCredential | null = null;
+let devTokenVersion = 1;
+const devLoginAttempts = new Map<string, { count: number; resetAtMs: number }>();
+
+function loadDevCredential() {
+  try {
+    if (!fs.existsSync(DEV_AUTH_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(DEV_AUTH_FILE, 'utf-8')) as Partial<ClaimedDevCredential>;
+    if (typeof raw.saltHex === 'string' && typeof raw.hashHex === 'string') {
+      claimedDevCredential = {
+        saltHex: raw.saltHex,
+        hashHex: raw.hashHex,
+        claimedAt: typeof raw.claimedAt === 'string' ? raw.claimedAt : new Date().toISOString(),
+      };
+    }
+  } catch {
+    claimedDevCredential = null;
+  }
+}
+
+function saveDevCredential(cred: ClaimedDevCredential) {
+  if (!fs.existsSync(CACHE_DIR)) {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+  }
+  fs.writeFileSync(DEV_AUTH_FILE, JSON.stringify(cred), 'utf-8');
+  claimedDevCredential = cred;
+}
+
+function extractClientIp(req: express.Request): string {
+  const cfIp = req.headers['cf-connecting-ip'];
+  if (typeof cfIp === 'string' && cfIp.trim()) {
+    return normalizeClientIp(cfIp);
+  }
+  const forwardedFor = req.headers['x-forwarded-for'];
+  if (Array.isArray(forwardedFor) && forwardedFor.length > 0) {
+    return normalizeClientIp(forwardedFor[0]);
+  }
+  if (typeof forwardedFor === 'string' && forwardedFor.trim()) {
+    return normalizeClientIp(forwardedFor);
+  }
+  return normalizeClientIp(req.ip || req.socket.remoteAddress || 'unknown');
+}
+
+function createVisitorFingerprint(req: express.Request, clientIp: string): string {
+  const ua = req.get('user-agent') || '';
+  return crypto
+    .createHash('sha256')
+    .update(`${TRAFFIC_HASH_SALT}:${clientIp}:${ua}`)
+    .digest('hex')
+    .slice(0, 12);
+}
+
+function isDevRequestAuthenticated(req: express.Request): boolean {
+  const token = extractBearerToken(req.get('authorization'));
+  return verifyDevSessionToken(token, DEV_SESSION_SECRET, devTokenVersion);
+}
+
+function requireDevAuth(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  if (!isDevRequestAuthenticated(req)) {
+    res.status(401).json({ ok: false, error: 'Developer authentication required.' });
+    return;
+  }
+  next();
 }
 
 function getFeedStatus(): FeedSyncStatus {
@@ -380,6 +518,33 @@ async function createApp() {
     if (req.path.startsWith('/api/')) {
       res.setHeader('Cache-Control', 'no-store');
     }
+
+    if (shouldRecordTrafficRequest(req.path, req.method, req.get('accept') || '')) {
+      const startNs = process.hrtime.bigint();
+      const ipAddress = extractClientIp(req);
+      const visitorId = createVisitorFingerprint(req, ipAddress);
+      const userAgent = req.get('user-agent') || '';
+      const referer = req.get('referer') || '';
+      const method = req.method;
+      const reqPath = req.path;
+
+      res.on('finish', () => {
+        if (!trafficStore.recordingEnabled) return;
+        const durationMs = Number(process.hrtime.bigint() - startNs) / 1_000_000;
+        trafficStore = recordTrafficEvent(trafficStore, {
+          method,
+          path: reqPath,
+          statusCode: res.statusCode,
+          durationMs,
+          userAgent,
+          referer,
+          ipAddress,
+          visitorId,
+        });
+        scheduleTrafficFlush();
+      });
+    }
+
     next();
   });
 
@@ -394,6 +559,21 @@ async function createApp() {
   });
 
   app.get('/api/market-data', (_req, res) => {
+    const lastSyncAgeMs = store.lastSyncedAt ? Date.now() - Date.parse(store.lastSyncedAt) : Infinity;
+    if (
+      store.autoSyncEnabled &&
+      !activeHydration &&
+      lastSyncAgeMs > store.intervalMinutes * 60 * 1000
+    ) {
+      hydrateLiveCatalog('next')
+        .catch((err) => {
+          console.error('Background stale feed refresh failed:', err);
+        })
+        .finally(() => {
+          scheduleNextAutoSync();
+        });
+    }
+
     const liveCount = store.products.filter((p) => p.source !== 'benchmark').length;
     res.json({
       products: store.products,
@@ -432,6 +612,7 @@ async function createApp() {
     }
     if (body.intervalMinutes !== undefined) {
       store.intervalMinutes = clampSyncIntervalMinutes(body.intervalMinutes);
+      store.intervalUserConfigured = true;
     }
     scheduleNextAutoSync();
     persistCatalogSnapshot();
@@ -747,6 +928,159 @@ async function createApp() {
     });
   });
 
+  app.get('/api/dev-auth/status', (req, res) => {
+    const configuredViaEnv = Boolean(process.env.DEV_TRAFFIC_PASSCODE?.trim());
+    res.json({
+      ok: true,
+      configuredViaEnv,
+      claimed: Boolean(claimedDevCredential),
+      authenticated: isDevRequestAuthenticated(req),
+    });
+  });
+
+  app.post('/api/dev-auth/claim', (req, res) => {
+    if (process.env.DEV_TRAFFIC_PASSCODE?.trim()) {
+      res.status(409).json({
+        ok: false,
+        error: 'Developer passcode is configured via environment variables.',
+      });
+      return;
+    }
+    if (claimedDevCredential) {
+      res.status(409).json({
+        ok: false,
+        error: 'Developer passcode has already been claimed. Sign in instead.',
+      });
+      return;
+    }
+    const body = (req.body || {}) as { passcode?: unknown };
+    const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+    if (passcode.length < MIN_DEV_PASSCODE_LENGTH) {
+      res.status(400).json({
+        ok: false,
+        error: `Developer passcode must be at least ${MIN_DEV_PASSCODE_LENGTH} characters.`,
+      });
+      return;
+    }
+
+    try {
+      const hashed = hashDevPasscode(passcode);
+      saveDevCredential(hashed);
+      const session = createDevSessionToken(DEV_SESSION_SECRET, devTokenVersion);
+      res.json({ ok: true, token: session.token, expiresAt: session.expiresAt });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Failed to save developer credential.' });
+    }
+  });
+
+  app.post('/api/dev-auth/login', (req, res) => {
+    const clientIp = extractClientIp(req);
+    const now = Date.now();
+    const record = devLoginAttempts.get(clientIp);
+    if (record && record.resetAtMs > now && record.count >= 10) {
+      res.status(429).json({
+        ok: false,
+        error: 'Too many sign-in attempts. Wait 15 minutes and try again.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as { passcode?: unknown };
+    const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+    const envPasscode = process.env.DEV_TRAFFIC_PASSCODE;
+
+    if (!envPasscode?.trim() && !claimedDevCredential) {
+      res.status(400).json({
+        ok: false,
+        error: 'No developer passcode configured yet. Claim your developer passcode first.',
+      });
+      return;
+    }
+
+    const valid = verifyDeveloperPasscode(passcode, envPasscode, claimedDevCredential);
+    if (!valid) {
+      const nextCount = record && record.resetAtMs > now ? record.count + 1 : 1;
+      devLoginAttempts.set(clientIp, {
+        count: nextCount,
+        resetAtMs: record && record.resetAtMs > now ? record.resetAtMs : now + 15 * 60 * 1000,
+      });
+      res.status(401).json({ ok: false, error: 'Invalid developer passcode.' });
+      return;
+    }
+
+    devLoginAttempts.delete(clientIp);
+    const session = createDevSessionToken(DEV_SESSION_SECRET, devTokenVersion);
+    res.json({ ok: true, token: session.token, expiresAt: session.expiresAt });
+  });
+
+  app.post('/api/dev-auth/logout', requireDevAuth, (_req, res) => {
+    devTokenVersion += 1;
+    res.json({ ok: true });
+  });
+
+  app.get('/api/traffic', requireDevAuth, (req, res) => {
+    const rawCategory = typeof req.query.category === 'string' ? req.query.category : 'all';
+    const category: 'all' | TrafficCategory =
+      rawCategory === 'page' || rawCategory === 'api' || rawCategory === 'export' || rawCategory === 'health'
+        ? rawCategory
+        : 'all';
+
+    const rawStatus = typeof req.query.statusGroup === 'string' ? req.query.statusGroup : 'all';
+    const statusGroup =
+      rawStatus === '2xx' || rawStatus === '3xx' || rawStatus === '4xx' || rawStatus === '5xx'
+        ? rawStatus
+        : 'all';
+
+    const search = typeof req.query.search === 'string' ? req.query.search.slice(0, 100) : '';
+    const limit = Number(req.query.limit) || 80;
+
+    res.json(
+      summarizeTrafficReport(trafficStore, {
+        category,
+        statusGroup,
+        search,
+        limit,
+      })
+    );
+  });
+
+  app.post('/api/traffic/settings', requireDevAuth, (req, res) => {
+    const body = (req.body || {}) as { recordingEnabled?: unknown };
+    if (typeof body.recordingEnabled !== 'boolean') {
+      res.status(400).json({ ok: false, error: 'recordingEnabled boolean is required.' });
+      return;
+    }
+    trafficStore = {
+      ...trafficStore,
+      recordingEnabled: body.recordingEnabled,
+    };
+    flushTrafficStoreNow();
+    res.json({
+      ok: true,
+      recordingEnabled: trafficStore.recordingEnabled,
+    });
+  });
+
+  app.post('/api/traffic/clear', requireDevAuth, (_req, res) => {
+    const preservedEnabled = trafficStore.recordingEnabled;
+    trafficStore = {
+      ...createEmptyTrafficStore(),
+      recordingEnabled: preservedEnabled,
+    };
+    flushTrafficStoreNow();
+    res.json({
+      ok: true,
+      report: summarizeTrafficReport(trafficStore),
+    });
+  });
+
+  app.get('/api/traffic/export.csv', requireDevAuth, (_req, res) => {
+    const csv = serializeTrafficCsv(trafficStore.recentEvents);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="glitz-backend-traffic.csv"');
+    res.send(csv);
+  });
+
   app.get('/api/export.csv', (_req, res) => {
     const csv = serializeProductsToCsv(store.products);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -792,6 +1126,8 @@ async function createApp() {
   }
 
   const PORT = Number(process.env.PORT) || 3000;
+  loadDevCredential();
+  loadTrafficStore();
   const loadedFromDisk = loadCachedCatalog();
   const lastSyncAgeMs = store.lastSyncedAt ? Date.now() - Date.parse(store.lastSyncedAt) : Infinity;
 
@@ -816,6 +1152,7 @@ async function createApp() {
       clearTimeout(autoSyncTimer);
       autoSyncTimer = null;
     }
+    flushTrafficStoreNow();
     server.close(() => {
       process.exit(0);
     });
