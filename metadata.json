@@ -1,0 +1,8 @@
+{
+  "name": "NaijaPulse — Jumia Nigeria Vendor Intelligence",
+  "description": "Live market scraper and vendor analytics dashboard for Jumia Nigeria covering top-selling items, page click share, search demand, competitor pricing strategies, and inventory levels.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
